@@ -171,7 +171,7 @@ const DEFAULT_CALIBRATION: CalibrationSettings = {
 const DEFAULT_AI_SETTINGS: AISettings = {
   enabled: false,
   autoCalibration: false,
-  confidenceThreshold: 50,
+  confidenceThreshold: 70, // Higher default to reduce false positives
   lastCalibrationResult: null,
 };
 

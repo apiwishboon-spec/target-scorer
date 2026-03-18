@@ -11,27 +11,30 @@ export async function POST(request: NextRequest) {
 
     if (action === 'calibrate') {
       // Use VLM to detect target position in the camera frame
-      const prompt = `You are analyzing a camera feed for a target shooting game. 
-      
-I need you to detect where the physical target (typically a circular target with concentric rings) is positioned in this camera image.
+      const prompt = `You are a computer vision system analyzing a camera feed for a target shooting game.
 
-Look for:
-1. A circular target (could be white with black rings, or any colored target)
-2. The target might be projected on a wall or be a physical target
-3. It could have concentric circles with a center/bullseye
+TASK: Detect and locate the circular target in this image.
 
-Respond with a JSON object containing:
+WHAT TO LOOK FOR:
+1. A circular or round target shape (could be printed, projected, or physical)
+2. Concentric rings or circles (bullseye pattern)
+3. Common colors: white/black rings, red bullseye, or any target pattern
+4. The target may be on a wall, board, or stand
+
+CRITICAL: Only respond if you are confident you see a real target, not just random shapes.
+
+Respond with JSON only:
 {
-  "detected": boolean (true if target found),
-  "centerX": number (0-100, percentage from left),
-  "centerY": number (0-100, percentage from top),
-  "estimatedSize": number (0-100, relative size of target),
-  "confidence": number (0-1, how confident in detection),
-  "description": string (brief description of what you see)
+  "detected": boolean,
+  "centerX": number (0-100, percentage from left edge),
+  "centerY": number (0-100, percentage from top edge),
+  "estimatedSize": number (10-80, approximate diameter as percentage of frame width),
+  "confidence": number (0.0-1.0, be honest about certainty),
+  "description": string (brief description)
 }
 
-If no target is detected, set detected=false and explain in description.
-Only output the JSON, no other text.`;
+If no clear target is visible, set detected=false.
+Only output valid JSON.`;
 
       const response = await zai.chat.completions.createVision({
         messages: [
@@ -47,11 +50,10 @@ Only output the JSON, no other text.`;
       });
 
       const content = response.choices[0]?.message?.content || '';
-      
+
       // Parse JSON from response
       let calibrationResult;
       try {
-        // Try to extract JSON from the response
         const jsonMatch = content.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           calibrationResult = JSON.parse(jsonMatch[0]);
@@ -61,7 +63,7 @@ Only output the JSON, no other text.`;
       } catch {
         calibrationResult = {
           detected: false,
-          description: content,
+          description: 'Could not parse AI response',
           confidence: 0
         };
       }
@@ -72,96 +74,40 @@ Only output the JSON, no other text.`;
       });
     }
 
-    if (action === 'score') {
-      // Use VLM to detect if a hit occurred and calculate score
-      const prompt = `You are analyzing frames from a target shooting camera for a rubber band gun game.
-
-${targetInfo ? `Target information:
-- Target center is at approximately ${targetInfo.centerX}%, ${targetInfo.centerY}% of the frame
-- The target has ${targetInfo.rings} scoring rings
-- Bullseye is the center, worth 100 points
-- Outer rings decrease in value` : ''}
-
-I need you to detect if there was a hit on the target (like a rubber band impact, dart, or any projectile).
-
-Look for:
-1. Motion blur indicating movement
-2. Impact marks or changes on the target
-3. Objects (like rubber bands) in flight or hitting the target
-
-Respond with a JSON object:
-{
-  "hit": boolean (true if a hit is detected),
-  "hitX": number (0-100, x position of hit, if detected),
-  "hitY": number (0-100, y position of hit, if detected),
-  "estimatedScore": number (0-100, estimated score based on distance from center),
-  "confidence": number (0-1),
-  "description": string (what you observed)
-}
-
-Only output the JSON, no other text.`;
-
-      const response = await zai.chat.completions.createVision({
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: prompt },
-              { type: 'image_url', image_url: { url: imageData } }
-            ]
-          }
-        ],
-        thinking: { type: 'disabled' }
-      });
-
-      const content = response.choices[0]?.message?.content || '';
-      
-      let scoringResult;
-      try {
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          scoringResult = JSON.parse(jsonMatch[0]);
-        } else {
-          throw new Error('No JSON found in response');
-        }
-      } catch {
-        scoringResult = {
-          hit: false,
-          description: content,
-          confidence: 0
-        };
-      }
-
-      return NextResponse.json({
-        success: true,
-        scoring: scoringResult
-      });
-    }
-
     if (action === 'analyze_shot') {
-      // Compare two frames to detect motion/hit
-      const prompt = `You are analyzing a target shooting game. Compare these two frames (before and after) to detect if a shot hit the target.
+      // Compare two frames to detect rubber band shot
+      const prompt = `You are a precision shot detection system for a rubber band gun target game.
 
-${targetInfo ? `Target information:
-- Target center is at approximately ${targetInfo.centerX}%, ${targetInfo.centerY}% of the frame
-- Bullseye (100 points) is at center
-- Score decreases based on distance from center` : ''}
+TASK: Compare the BEFORE and AFTER images to detect if a rubber band was shot at the target.
 
-Look for:
-1. Changes between frames (motion, impacts)
-2. Projectiles (rubber bands, darts, etc.)
-3. Impact marks on or near the target
+${targetInfo ? `TARGET LOCATION: Center is at ${targetInfo.centerX}%, ${targetInfo.centerY}% of the frame` : ''}
+
+CRITICAL DETECTION RULES:
+1. ONLY detect a hit if you see a RUBBER BAND or clear projectile impact
+2. Small movements, lighting changes, or camera noise should be IGNORED
+3. A rubber band appears as a thin, elongated object (often tan, brown, or colorful)
+4. Motion blur from a fast-moving object is a sign of a shot
+5. A clear impact mark on the target is a sign of a hit
+
+DO NOT DETECT:
+- Background movement (people walking, curtains moving)
+- Lighting changes
+- Camera shake or noise
+- Shadows shifting
+- Any motion not clearly related to a projectile
 
 Respond with JSON only:
 {
-  "changeDetected": boolean,
-  "hitOnTarget": boolean,
-  "hitX": number (0-100, x position),
-  "hitY": number (0-100, y position),
+  "changeDetected": boolean (any change between frames),
+  "hitOnTarget": boolean (ONLY true if you see an actual rubber band/projectile hitting),
+  "hitX": number (0-100, x position of where rubber band hit),
+  "hitY": number (0-100, y position of where rubber band hit),
   "score": number (0-100, based on distance from target center),
-  "confidence": number (0-1),
-  "description": string
-}`;
+  "confidence": number (0.0-1.0, be conservative - only high confidence if clearly seen),
+  "description": string (describe what you observed)
+}
+
+IMPORTANT: When in doubt, set hitOnTarget=false. False negatives are better than false positives.`;
 
       const response = await zai.chat.completions.createVision({
         messages: [
@@ -178,7 +124,7 @@ Respond with JSON only:
       });
 
       const content = response.choices[0]?.message?.content || '';
-      
+
       let analysisResult;
       try {
         const jsonMatch = content.match(/\{[\s\S]*\}/);
@@ -191,7 +137,7 @@ Respond with JSON only:
         analysisResult = {
           changeDetected: false,
           hitOnTarget: false,
-          description: content,
+          description: 'Could not parse AI response',
           confidence: 0
         };
       }
@@ -199,6 +145,71 @@ Respond with JSON only:
       return NextResponse.json({
         success: true,
         analysis: analysisResult
+      });
+    }
+
+    if (action === 'detect_rubber_band') {
+      // Single frame rubber band detection
+      const prompt = `You are a rubber band detection system for a target shooting game.
+
+TASK: Look for a rubber band in this image.
+
+WHAT A RUBBER BAND LOOKS LIKE:
+- Small, thin, elongated object
+- Usually tan, brown, orange, or colored (not white like paper)
+- Can appear as a curved line or loop shape
+- May be blurry if in motion (fast moving)
+
+IMPORTANT: Do NOT detect:
+- White or light-colored thin objects (likely not rubber bands)
+- Straight lines (edges, wires, etc.)
+- Large objects
+- Static background elements
+
+Respond with JSON only:
+{
+  "detected": boolean,
+  "x": number (0-100, center x position if detected),
+  "y": number (0-100, center y position if detected),
+  "inFlight": boolean (true if appears to be moving),
+  "confidence": number (0.0-1.0),
+  "description": string
+}`;
+
+      const response = await zai.chat.completions.createVision({
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: imageData } }
+            ]
+          }
+        ],
+        thinking: { type: 'disabled' }
+      });
+
+      const content = response.choices[0]?.message?.content || '';
+
+      let detectionResult;
+      try {
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          detectionResult = JSON.parse(jsonMatch[0]);
+        } else {
+          throw new Error('No JSON found in response');
+        }
+      } catch {
+        detectionResult = {
+          detected: false,
+          description: 'Could not parse AI response',
+          confidence: 0
+        };
+      }
+
+      return NextResponse.json({
+        success: true,
+        detection: detectionResult
       });
     }
 

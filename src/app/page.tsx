@@ -265,8 +265,8 @@ export default function ControlPage() {
           hit: true,
           x: (data.analysis.hitX / 100) * dimensions.width,
           y: (data.analysis.hitY / 100) * dimensions.height,
-          score: data.analysis.score,
-          confidence: data.analysis.confidence,
+          score: data.analysis.score || 50,
+          confidence: data.analysis.confidence || 0.8,
         };
       }
       
@@ -419,7 +419,7 @@ export default function ControlPage() {
     return () => cancelAnimationFrame(animId);
   }, [cameraOn, previewWidth, previewHeight]);
   
-  // Detection loop
+  // Detection loop with improved filtering
   useEffect(() => {
     if (!cameraOn || status !== 'playing' || isCalibrating) {
       isDetectingRef.current = false;
@@ -428,11 +428,12 @@ export default function ControlPage() {
     
     const canvas = canvasRef.current;
     let beforeFrame: string | null = null;
+    let frameCount = 0;
     
     const detectFrame = async () => {
       const video = videoRef.current;
       
-      if (!video || !canvas || !isDetectingRef.current || cooldownRef.current) {
+      if (!video || !canvas || !isDetectingRef.current || cooldownRef.current || aiCooldownRef.current) {
         if (isDetectingRef.current) {
           animationRef.current = requestAnimationFrame(detectFrame);
         }
@@ -446,12 +447,16 @@ export default function ControlPage() {
       ctx.drawImage(video, 0, 0, width, height);
       
       const currentFrame = ctx.getImageData(0, 0, width, height);
+      frameCount++;
       
-      if (prevFrameRef.current && !cooldownRef.current) {
+      if (prevFrameRef.current && !cooldownRef.current && !aiCooldownRef.current) {
         const prevFrame = prevFrameRef.current;
         const diffThreshold = 255 - (detectionSensitivity * 2.55);
-        const minPixels = 500;
         
+        // Higher minimum pixels to reduce false positives
+        const minPixels = 1000;
+        
+        // Track changed pixels with their locations
         let changedPixels: { x: number; y: number }[] = [];
         
         for (let i = 0; i < currentFrame.data.length; i += 4) {
@@ -459,6 +464,7 @@ export default function ControlPage() {
           const gDiff = Math.abs(currentFrame.data[i + 1] - prevFrame.data[i + 1]);
           const bDiff = Math.abs(currentFrame.data[i + 2] - prevFrame.data[i + 2]);
           
+          // All channels must show significant change
           if (rDiff > diffThreshold && gDiff > diffThreshold && bDiff > diffThreshold) {
             const pixelIndex = i / 4;
             changedPixels.push({
@@ -468,65 +474,93 @@ export default function ControlPage() {
           }
         }
         
+        // Only process if enough pixels changed (reduces noise)
         if (changedPixels.length >= minPixels) {
+          // Find motion cluster - get center of the motion
           const avgX = changedPixels.reduce((sum, p) => sum + p.x, 0) / changedPixels.length;
           const avgY = changedPixels.reduce((sum, p) => sum + p.y, 0) / changedPixels.length;
           
-          if (aiSettings.enabled && !aiCooldownRef.current) {
-            // Use AI scoring
-            aiCooldownRef.current = true;
-            
-            const afterImage = canvas.toDataURL('image/jpeg', 0.6);
-            
-            if (beforeFrame) {
-              const aiResult = await analyzeHitWithAI(beforeFrame, afterImage);
+          // Calculate spread of motion - if too spread out, it's probably not a shot
+          const spread = Math.sqrt(
+            changedPixels.reduce((sum, p) => sum + Math.pow(p.x - avgX, 2) + Math.pow(p.y - avgY, 2), 0) / changedPixels.length
+          );
+          
+          // Motion should be concentrated (not whole screen movement)
+          const maxSpread = Math.min(width, height) * 0.3; // Max 30% of screen
+          
+          if (spread < maxSpread) {
+            if (aiSettings.enabled) {
+              // Use AI scoring
+              aiCooldownRef.current = true;
               
-              if (aiResult && aiResult.hit && aiResult.confidence * 100 >= aiSettings.confidenceThreshold) {
-                const { x, y, score } = aiResult;
-                const { ring } = getScoreFromPosition(x, y);
-                
-                recordShot(Math.round(x), Math.round(y), score, ring);
-                playHitSound(score);
+              const afterImage = canvas.toDataURL('image/jpeg', 0.6);
+              
+              if (beforeFrame) {
+                try {
+                  const aiResult = await analyzeHitWithAI(beforeFrame, afterImage);
+                  
+                  // Require higher confidence for AI detection
+                  const minConfidence = Math.max(aiSettings.confidenceThreshold, 70) / 100;
+                  
+                  if (aiResult && aiResult.hit && aiResult.confidence >= minConfidence) {
+                    const { x, y, score } = aiResult;
+                    const { ring } = getScoreFromPosition(x, y);
+                    
+                    recordShot(Math.round(x), Math.round(y), score, ring);
+                    playHitSound(score);
+                    
+                    // Longer cooldown after successful hit
+                    setTimeout(() => {
+                      aiCooldownRef.current = false;
+                      if (canvas && ctx) {
+                        prevFrameRef.current = ctx.getImageData(0, 0, width, height);
+                      }
+                    }, 1500);
+                  } else {
+                    // AI didn't detect a hit - no fallback to prevent false positives
+                    console.log('AI did not confirm hit, skipping');
+                    setTimeout(() => {
+                      aiCooldownRef.current = false;
+                    }, 500);
+                  }
+                } catch (error) {
+                  console.error('AI analysis error:', error);
+                  aiCooldownRef.current = false;
+                }
               } else {
-                // Fallback to motion-based scoring if AI doesn't detect hit
-                const { score, ring } = getScoreFromPosition(avgX, avgY);
-                recordShot(Math.round(avgX), Math.round(avgY), score, ring);
-                playHitSound(score);
+                aiCooldownRef.current = false;
               }
+              
+              // Store frame for next comparison
+              beforeFrame = afterImage;
+            } else {
+              // Standard motion detection scoring
+              const { score, ring } = getScoreFromPosition(avgX, avgY);
+              
+              recordShot(Math.round(avgX), Math.round(avgY), score, ring);
+              playHitSound(score);
+              
+              cooldownRef.current = true;
+              setTimeout(() => {
+                cooldownRef.current = false;
+                if (canvas && ctx) {
+                  prevFrameRef.current = ctx.getImageData(0, 0, width, height);
+                }
+              }, 1000); // Longer cooldown
             }
-            
-            beforeFrame = afterImage;
-            
-            setTimeout(() => {
-              aiCooldownRef.current = false;
-              if (canvas && ctx) {
-                prevFrameRef.current = ctx.getImageData(0, 0, width, height);
-              }
-            }, 500);
-          } else {
-            // Standard motion detection scoring
-            const { score, ring } = getScoreFromPosition(avgX, avgY);
-            
-            recordShot(Math.round(avgX), Math.round(avgY), score, ring);
-            playHitSound(score);
-            
-            cooldownRef.current = true;
-            setTimeout(() => {
-              cooldownRef.current = false;
-              if (canvas && ctx) {
-                prevFrameRef.current = ctx.getImageData(0, 0, width, height);
-              }
-            }, 300);
           }
         }
       } else {
-        // Store before frame for AI comparison
-        if (aiSettings.enabled) {
+        // Store before frame for AI comparison every 10 frames
+        if (aiSettings.enabled && frameCount % 10 === 0) {
           beforeFrame = canvas.toDataURL('image/jpeg', 0.6);
         }
       }
       
-      prevFrameRef.current = currentFrame;
+      // Update previous frame reference
+      if (!cooldownRef.current && !aiCooldownRef.current) {
+        prevFrameRef.current = currentFrame;
+      }
       
       if (isDetectingRef.current) {
         animationRef.current = requestAnimationFrame(detectFrame);
