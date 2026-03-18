@@ -1,0 +1,64 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Game levels with different target configurations
+model Level {
+  id          String   @id @default(cuid())
+  name        String
+  difficulty  Int      // 1-5 (easy to expert)
+  targetSize  Int      // Target radius in pixels
+  bullseyeSize Int     // Bullseye radius in pixels
+  rings       Int      // Number of scoring rings
+  timeLimit   Int?     // Time limit in seconds (null = unlimited)
+  createdAt   DateTime @default(now())
+  games       Game[]
+}
+
+// Game sessions
+model Game {
+  id          String   @id @default(cuid())
+  levelId     String
+  level       Level    @relation(fields: [levelId], references: [id])
+  playerName  String?
+  totalScore  Int      @default(0)
+  shotsFired  Int      @default(0)
+  hits        Int      @default(0)
+  accuracy    Float    @default(0)
+  startedAt   DateTime @default(now())
+  endedAt     DateTime?
+  status      String   @default("active") // active, completed, abandoned
+  shots       Shot[]
+}
+
+// Individual shots
+model Shot {
+  id          String   @id @default(cuid())
+  gameId      String
+  game        Game     @relation(fields: [gameId], references: [id])
+  x           Int      // X position on target
+  y           Int      // Y position on target
+  score       Int      // Points scored (0 = miss)
+  ring        Int      // Which ring was hit (0 = bullseye, -1 = miss)
+  timestamp   DateTime @default(now())
+}
+
+// High scores leaderboard
+model HighScore {
+  id          String   @id @default(cuid())
+  playerName  String
+  score       Int
+  levelId     String
+  accuracy    Float
+  shotsFired  Int
+  hits        Int
+  createdAt   DateTime @default(now())
+}
